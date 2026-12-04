@@ -75,6 +75,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +96,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
@@ -629,6 +631,42 @@ fun Editor(init: Project, startTab: String, onBack: (Project) -> Unit) {
     DisposableEffect(Unit) { onDispose { exo.release() } }
     BackHandler { exo.pause(); onBack(p) }
 
+    // مشغلات الصوت للمعاينة (موسيقى + تعليق) متزامنة مع الفيديو
+    val music = remember { ExoPlayer.Builder(ctx).build() }
+    val voice = remember { ExoPlayer.Builder(ctx).build() }
+    DisposableEffect(Unit) { onDispose { music.release(); voice.release() } }
+    val pNow by rememberUpdatedState(p)
+    fun syncAudio(playing: Boolean) {
+        val q = pNow
+        var gp = exo.currentPosition
+        for (i in 0 until exo.currentMediaItemIndex.coerceAtMost(q.clips.size)) gp += q.clips[i].end - q.clips[i].start
+        listOf(music, voice).forEach { pl ->
+            if (pl.mediaItemCount > 0) { pl.seekTo(gp); pl.playWhenReady = playing }
+        }
+    }
+    DisposableEffect(Unit) {
+        val l = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { syncAudio(isPlaying) }
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                syncAudio(exo.isPlaying)
+            }
+        }
+        exo.addListener(l)
+        onDispose { exo.removeListener(l) }
+    }
+    LaunchedEffect(p.music) {
+        val m = p.music
+        if (m != null) { music.setMediaItem(MediaItem.fromUri(m)); music.prepare(); syncAudio(exo.isPlaying) } else music.clearMediaItems()
+    }
+    LaunchedEffect(p.voice) {
+        val v = p.voice
+        if (v != null) { voice.setMediaItem(MediaItem.fromUri(v)); voice.prepare(); syncAudio(exo.isPlaying) } else voice.clearMediaItems()
+    }
+    LaunchedEffect(p.mute, p.origVol, p.musicVol) {
+        exo.volume = if (p.mute) 0f else p.origVol.coerceIn(0f, 1f)
+        music.volume = p.musicVol.coerceIn(0f, 1f)
+    }
+
     fun upd(i: Int, f: (Clip) -> Clip) { p = p.copy(clips = p.clips.mapIndexed { k, c -> if (k == i) f(c) else c }) }
 
     // المعاينة
@@ -643,10 +681,12 @@ fun Editor(init: Project, startTab: String, onBack: (Project) -> Unit) {
         exo.prepare()
     }
     LaunchedEffect(p.adj, p.texts, p.wm, p.clips.firstOrNull()?.uri) {
-        delay(250)
+        delay(60)
         try {
             val (w, h) = outSize(p, 540)
             exo.setVideoEffects(videoFx(p.adj, overlayBitmap(w, h, p.texts, p.wm), w, h, null))
+            // إعادة رسم الفريم الحالي عشان التعديل يظهر فورًا حتى والفيديو واقف
+            if (!exo.isPlaying && exo.mediaItemCount > 0) exo.seekTo(exo.currentMediaItemIndex, exo.currentPosition)
         } catch (_: Exception) {}
     }
 
