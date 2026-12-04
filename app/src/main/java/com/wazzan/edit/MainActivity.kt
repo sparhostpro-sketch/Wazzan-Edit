@@ -382,10 +382,10 @@ fun runExport(ctx: Context, p: Project, res: Int, q: Int, onDone: (Uri?, String?
             .setEffects(Effects(if (vol != 1f) listOf(volProc(vol)) else emptyList<AudioProcessor>(), emptyList<Effect>()))
             .build()
 
-    val seqs = mutableListOf(EditedMediaItemSequence(*items.toTypedArray()))
-    p.music?.let { seqs.add(EditedMediaItemSequence(audioItem(it, p.musicVol))) }
-    p.voice?.let { seqs.add(EditedMediaItemSequence(audioItem(it, 1f))) }
-    val comp = Composition.Builder(*seqs.toTypedArray()).build()
+    val seqs = mutableListOf<EditedMediaItemSequence>(EditedMediaItemSequence(items))
+    p.music?.let { seqs.add(EditedMediaItemSequence(listOf(audioItem(it, p.musicVol)))) }
+    p.voice?.let { seqs.add(EditedMediaItemSequence(listOf(audioItem(it, 1f)))) }
+    val comp = Composition.Builder(seqs).build()
 
     val base = when (res) { 720 -> 5_000_000; 1080 -> 10_000_000; else -> 35_000_000 }
     val br = (base * when (q) { 0 -> 0.5; 1 -> 0.75; else -> 1.0 }).toInt()
