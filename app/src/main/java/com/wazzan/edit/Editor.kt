@@ -228,6 +228,10 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
 
     // المعاينة
     val clipKey = p.clips.map { "${it.uri}|${it.start}|${it.end}|${it.img}" }
+    var enhMap by remember { mutableStateOf<Map<String, FloatArray>>(emptyMap()) }
+    LaunchedEffect(p.adj.enhance, clipKey) {
+        if (p.adj.enhance) enhMap = withContext(Dispatchers.IO) { p.clips.associate { enhKey(it) to analyzeClip(ctx, it) } }
+    }
     LaunchedEffect(clipKey) {
         delay(250)
         exo.setMediaItems(p.clips.map {
@@ -238,11 +242,11 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
         })
         exo.prepare()
     }
-    LaunchedEffect(p.adj, p.texts, p.wm, p.fx, p.layers, p.clips.firstOrNull()?.uri) {
+    LaunchedEffect(p.adj, p.texts, p.wm, p.fx, p.layers, enhMap, p.clips.firstOrNull()?.uri) {
         delay(60)
         try {
             val (w, h) = outSize(p, 540)
-            exo.setVideoEffects(videoFx(p.adj, w, h, null) + composeFx(ctx, p, w, h, true))
+            exo.setVideoEffects(videoFx(p.adj, w, h, null, p.clips.firstOrNull()?.let { enhMap[enhKey(it)] }) + composeFx(ctx, p, w, h, true))
             // إعادة رسم الفريم الحالي عشان التعديل يظهر فورًا حتى والفيديو واقف
             if (!exo.isPlaying && exo.mediaItemCount > 0) exo.seekTo(exo.currentMediaItemIndex, exo.currentPosition)
         } catch (_: Exception) {}
@@ -502,10 +506,11 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("🪄 تحسين الجودة تلقائي", fontWeight = FontWeight.Bold)
-                            Text("يظبط الإضاءة والتباين والألوان للفيديو أو الصورة الباهتة", fontSize = 12.sp, color = Color.Gray)
+                            Text("بيحلل المقطع ويظبط الإضاءة والتباين، ويوضّح التفاصيل، ويقلل التشويش، ويزود حيوية الألوان", fontSize = 12.sp, color = Color.Gray)
                         }
                         Switch(p.adj.enhance, { p = p.copy(adj = p.adj.copy(enhance = it)) })
                     }
+                    if (p.adj.enhance) LSlider("قوة التحسين", p.adj.enhAmt, 0f..1.5f) { v -> p = p.copy(adj = p.adj.copy(enhAmt = v)) }
                     Text("ممكن تزود عليه من تبويب الألوان والفلاتر.", fontSize = 12.sp, color = Color.Gray)
                 }
                 "audio" -> {
@@ -757,11 +762,14 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
             confirmButton = {
                 if (doneUri == null && !exporting) GradButton("ابدأ التصدير") {
                     errMsg = null; progress = 0; exporting = true
-                    try {
-                        trRef = runExport(ctx, p, exRes, exQ) { u, e ->
-                            exporting = false; doneUri = u; errMsg = e
-                        }
-                    } catch (e: Exception) { exporting = false; errMsg = e.message }
+                    scope.launch {
+                        try {
+                            val m = if (p.adj.enhance) withContext(Dispatchers.IO) { p.clips.associate { enhKey(it) to analyzeClip(ctx, it) } } else emptyMap()
+                            trRef = runExport(ctx, p, exRes, exQ, m) { u, e ->
+                                exporting = false; doneUri = u; errMsg = e
+                            }
+                        } catch (e: Exception) { exporting = false; errMsg = e.message }
+                    }
                 }
             },
             dismissButton = {
