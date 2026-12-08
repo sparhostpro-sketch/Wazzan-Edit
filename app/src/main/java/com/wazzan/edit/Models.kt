@@ -186,7 +186,7 @@ data class TextItem(
 )
 data class Adj(
     val bright: Float = 0f, val contrast: Float = 0f, val sat: Float = 0f, val warm: Float = 0f,
-    val filter: String = "none", val enhance: Boolean = false
+    val filter: String = "none", val enhance: Boolean = false, val enhAmt: Float = 1f
 )
 
 data class Project(
@@ -271,11 +271,11 @@ fun textFromJ(t: JSONObject) = TextItem(
 )
 
 fun Adj.toJ(): JSONObject = JSONObject().put("b", bright.toDouble()).put("c", contrast.toDouble())
-    .put("s", sat.toDouble()).put("w", warm.toDouble()).put("f", filter).put("e", enhance)
+    .put("s", sat.toDouble()).put("w", warm.toDouble()).put("f", filter).put("e", enhance).put("ea", enhAmt.toDouble())
 
 fun adjFromJ(a: JSONObject) = Adj(
     a.getDouble("b").toFloat(), a.getDouble("c").toFloat(), a.getDouble("s").toFloat(),
-    a.getDouble("w").toFloat(), a.getString("f"), a.getBoolean("e")
+    a.getDouble("w").toFloat(), a.getString("f"), a.getBoolean("e"), a.optDouble("ea", 1.0).toFloat()
 )
 
 fun Project.toJson(): JSONObject = JSONObject().apply {
