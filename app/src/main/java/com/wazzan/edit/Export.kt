@@ -162,7 +162,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-fun runExport(ctx: Context, p: Project, res: Int, q: Int, onDone: (Uri?, String?) -> Unit): Transformer {
+fun runExport(ctx: Context, p: Project, res: Int, q: Int, enh: Map<String, FloatArray>, onDone: (Uri?, String?) -> Unit): Transformer {
     val (w, h) = outSize(p, res)
     val total = totalMs(p)
     val hasImg = p.clips.any { it.img }
@@ -180,7 +180,7 @@ fun runExport(ctx: Context, p: Project, res: Int, q: Int, onDone: (Uri?, String?
             if (p.origVol != 1f) ap.add(volProc(p.origVol))
             b = EditedMediaItem.Builder(mi).setRemoveAudio(p.mute || hasImg)
         }
-        b.setEffects(Effects(ap, videoFx(p.adj, w, h, if (c.img) null else c.speed))).build()
+        b.setEffects(Effects(ap, videoFx(p.adj, w, h, if (c.img) null else c.speed, enh[enhKey(c)]))).build()
     }
     fun audioItem(u: String, vol: Float): EditedMediaItem =
         EditedMediaItem.Builder(
