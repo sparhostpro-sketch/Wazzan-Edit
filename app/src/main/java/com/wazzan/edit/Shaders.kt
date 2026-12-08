@@ -25,6 +25,10 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.renderscript.Allocation
+import android.renderscript.Element
+import android.renderscript.RenderScript
+import android.renderscript.ScriptIntrinsicBlur
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -158,6 +162,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.PI
+import kotlin.math.ln
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -474,10 +479,240 @@ fun composeFx(ctx: Context, p: Project, w: Int, h: Int, preview: Boolean): List<
     return l
 }
 
-fun videoFx(adj: Adj, w: Int, h: Int, speed: Float?): List<Effect> {
+// ---------- محرك تحسين الجودة (تحليل تلقائي + شيدر GPU) ----------
+fun enhKey(c: Clip) = "${c.uri}|${c.start}|${c.end}"
+
+fun histOf(b: Bitmap, hist: IntArray): Int {
+    val w = b.width
+    val h = b.height
+    val px = IntArray(w * h)
+    b.getPixels(px, 0, w, 0, 0, w, h)
+    for (c in px) {
+        val r = (c shr 16) and 255
+        val g = (c shr 8) and 255
+        val bl = c and 255
+        hist[(r * 299 + g * 587 + bl * 114) / 1000]++
+    }
+    return px.size
+}
+
+// [نقطة السواد، نقطة البياض، جاما] من هيستوجرام الإضاءة
+fun levelsFromHist(hist: IntArray, total: Int): FloatArray {
+    var acc = 0
+    var lo = 0
+    var hi = 255
+    var gotLo = false
+    val l1 = (total * 0.01f).toInt()
+    val h1 = (total * 0.99f).toInt()
+    for (i in 0..255) {
+        acc += hist[i]
+        if (!gotLo && acc >= l1) { lo = i; gotLo = true }
+        if (acc >= h1) { hi = i; break }
+    }
+    val black = (lo / 255f).coerceIn(0f, 0.18f)
+    val white = (hi / 255f).coerceIn(0.82f, 1f)
+    var sum = 0.0
+    var n = 0
+    for (i in 0..255) {
+        val v = ((i / 255f - black) / (white - black)).coerceIn(0f, 1f)
+        sum += v * hist[i]
+        n += hist[i]
+    }
+    val mean = (sum / n.coerceAtLeast(1)).toFloat().coerceIn(0.05f, 0.95f)
+    val gamma = (ln(0.46f) / ln(mean)).coerceIn(0.65f, 1.5f)
+    return floatArrayOf(black, white, gamma)
+}
+
+fun analyzeClip(ctx: Context, c: Clip): FloatArray {
+    val hist = IntArray(256)
+    var total = 0
+    try {
+        if (c.img) {
+            val opt = BitmapFactory.Options().apply { inSampleSize = (maxOf(c.w, c.h) / 400).coerceAtLeast(1) }
+            val b = ctx.contentResolver.openInputStream(Uri.parse(c.uri))?.use { BitmapFactory.decodeStream(it, null, opt) }
+            if (b != null) total += histOf(b, hist)
+        } else {
+            val r = MediaMetadataRetriever()
+            r.setDataSource(ctx, Uri.parse(c.uri))
+            for (f in listOf(0.2f, 0.5f, 0.8f)) {
+                val t = (c.start + ((c.end - c.start) * f).toLong()) * 1000
+                val fr = r.getFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                if (fr != null) {
+                    val s = Bitmap.createScaledBitmap(fr, 160, (160f * fr.height / fr.width).toInt().coerceAtLeast(1), true)
+                    total += histOf(s, hist)
+                }
+            }
+            r.release()
+        }
+    } catch (e: Exception) { }
+    return if (total > 0) levelsFromHist(hist, total) else floatArrayOf(0f, 1f, 1f)
+}
+
+val ENH_FRAG = """
+precision mediump float;
+uniform sampler2D uTexSampler;
+uniform vec2 uTexel;
+uniform float uBlack;
+uniform float uWhite;
+uniform float uGamma;
+uniform float uAmt;
+uniform float uSharp;
+uniform float uDen;
+uniform float uVib;
+varying vec2 vTex;
+
+vec3 lv(vec3 c) {
+  c = (c - vec3(uBlack)) / max(uWhite - uBlack, 0.05);
+  c = clamp(c, 0.0, 1.0);
+  return pow(c, vec3(uGamma));
+}
+
+void main() {
+  vec3 c = texture2D(uTexSampler, vTex).rgb;
+  vec3 b = c * 4.0;
+  b += texture2D(uTexSampler, vTex + vec2(uTexel.x, 0.0)).rgb * 2.0;
+  b += texture2D(uTexSampler, vTex - vec2(uTexel.x, 0.0)).rgb * 2.0;
+  b += texture2D(uTexSampler, vTex + vec2(0.0, uTexel.y)).rgb * 2.0;
+  b += texture2D(uTexSampler, vTex - vec2(0.0, uTexel.y)).rgb * 2.0;
+  b += texture2D(uTexSampler, vTex + uTexel).rgb;
+  b += texture2D(uTexSampler, vTex - uTexel).rgb;
+  b += texture2D(uTexSampler, vTex + vec2(uTexel.x, -uTexel.y)).rgb;
+  b += texture2D(uTexSampler, vTex + vec2(-uTexel.x, uTexel.y)).rgb;
+  b = b / 16.0;
+  float diff = length(c - b);
+  float flatness = 1.0 - smoothstep(0.02, 0.10, diff);
+  vec3 base = mix(c, b, flatness * uDen * uAmt);
+  vec3 detail = c - b;
+  vec3 sharp = base + detail * uSharp * uAmt;
+  vec3 outc = mix(sharp, lv(sharp), uAmt);
+  float l = dot(outc, vec3(0.299, 0.587, 0.114));
+  float mx = max(outc.r, max(outc.g, outc.b));
+  float mn = min(outc.r, min(outc.g, outc.b));
+  float sat = mx - mn;
+  outc = mix(vec3(l), outc, 1.0 + uVib * uAmt * (1.0 - sat));
+  gl_FragColor = vec4(clamp(outc, 0.0, 1.0), 1.0);
+}
+"""
+
+class EnhProgram(private val lv: FloatArray, private val amt: Float) : BaseGlShaderProgram(false, 1) {
+    private val gl = GlProgram(VERT, ENH_FRAG)
+    private var w = 1
+    private var h = 1
+
+    init {
+        gl.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
+    }
+
+    override fun configure(inputWidth: Int, inputHeight: Int): Size {
+        w = inputWidth
+        h = inputHeight
+        return Size(inputWidth, inputHeight)
+    }
+
+    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        try {
+            gl.use()
+            gl.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+            gl.setFloatsUniform("uTexel", floatArrayOf(1f / w, 1f / h))
+            gl.setFloatUniform("uBlack", lv[0])
+            gl.setFloatUniform("uWhite", lv[1])
+            gl.setFloatUniform("uGamma", lv[2])
+            gl.setFloatUniform("uAmt", amt)
+            gl.setFloatUniform("uSharp", 0.6f)
+            gl.setFloatUniform("uDen", 0.5f)
+            gl.setFloatUniform("uVib", 0.35f)
+            gl.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        } catch (e: Exception) {
+            throw VideoFrameProcessingException(e)
+        }
+    }
+
+    override fun release() {
+        super.release()
+        try { gl.delete() } catch (_: Exception) {}
+    }
+}
+
+class EnhEffect(private val lv: FloatArray, private val amt: Float) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
+        try { return EnhProgram(lv, amt) } catch (e: Exception) { throw VideoFrameProcessingException(e) }
+    }
+}
+
+fun sstep(a: Float, b: Float, x: Float): Float {
+    val t = ((x - a) / (b - a)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+// نفس التحسين للصور (JPG): مستويات تلقائية + شارب + تقليل تشويش + حيوية
+fun enhanceBitmapCpu(ctx: Context, src: Bitmap, amt: Float): Bitmap {
+    val w = src.width
+    val h = src.height
+    val hist = IntArray(256)
+    val small = Bitmap.createScaledBitmap(src, minOf(200, w), (200f * h / w).toInt().coerceAtLeast(1), true)
+    val lv = levelsFromHist(hist, histOf(small, hist))
+    var blurred: Bitmap? = null
+    try {
+        val rs = RenderScript.create(ctx)
+        val inA = Allocation.createFromBitmap(rs, src)
+        val outB = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val outA = Allocation.createFromBitmap(rs, outB)
+        val blur = ScriptIntrinsicBlur.create(rs, Element.U8_4(rs))
+        blur.setRadius(2f)
+        blur.setInput(inA)
+        blur.forEach(outA)
+        outA.copyTo(outB)
+        rs.destroy()
+        blurred = outB
+    } catch (e: Throwable) { blurred = null }
+    val px = IntArray(w * h)
+    src.getPixels(px, 0, w, 0, 0, w, h)
+    val bp: IntArray? = blurred?.let { bm -> IntArray(w * h).also { bm.getPixels(it, 0, w, 0, 0, w, h) } }
+    val out = IntArray(w * h)
+    val range = (lv[1] - lv[0]).coerceAtLeast(0.05f)
+    for (i in px.indices) {
+        val c = px[i]
+        var r = ((c shr 16) and 255) / 255f
+        var g = ((c shr 8) and 255) / 255f
+        var b = (c and 255) / 255f
+        if (bp != null) {
+            val bc = bp[i]
+            val br = ((bc shr 16) and 255) / 255f
+            val bg = ((bc shr 8) and 255) / 255f
+            val bb = (bc and 255) / 255f
+            val diff = maxOf(abs(r - br), maxOf(abs(g - bg), abs(b - bb)))
+            val dn = (1f - sstep(0.02f, 0.10f, diff)) * 0.5f * amt
+            val sh = 0.6f * amt
+            val r0 = r; val g0 = g; val b0 = b
+            r = r0 + (br - r0) * dn + (r0 - br) * sh
+            g = g0 + (bg - g0) * dn + (g0 - bg) * sh
+            b = b0 + (bb - b0) * dn + (b0 - bb) * sh
+        }
+        val lr = Math.pow(((r - lv[0]) / range).coerceIn(0f, 1f).toDouble(), lv[2].toDouble()).toFloat()
+        val lg = Math.pow(((g - lv[0]) / range).coerceIn(0f, 1f).toDouble(), lv[2].toDouble()).toFloat()
+        val lb = Math.pow(((b - lv[0]) / range).coerceIn(0f, 1f).toDouble(), lv[2].toDouble()).toFloat()
+        r = (r.coerceIn(0f, 1f) * (1f - amt) + lr * amt)
+        g = (g.coerceIn(0f, 1f) * (1f - amt) + lg * amt)
+        b = (b.coerceIn(0f, 1f) * (1f - amt) + lb * amt)
+        val l = 0.299f * r + 0.587f * g + 0.114f * b
+        val sat = maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b))
+        val k = 1f + 0.35f * amt * (1f - sat)
+        r = (l + (r - l) * k).coerceIn(0f, 1f)
+        g = (l + (g - l) * k).coerceIn(0f, 1f)
+        b = (l + (b - l) * k).coerceIn(0f, 1f)
+        out[i] = (255 shl 24) or ((r * 255f + 0.5f).toInt() shl 16) or ((g * 255f + 0.5f).toInt() shl 8) or (b * 255f + 0.5f).toInt()
+    }
+    val res = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    res.setPixels(out, 0, w, 0, 0, w, h)
+    return res
+}
+
+fun videoFx(adj: Adj, w: Int, h: Int, speed: Float?, lv: FloatArray? = null): List<Effect> {
     val l = mutableListOf<Effect>()
     if (speed != null && speed != 1f) l.add(SpeedChangeEffect(speed))
     l.add(Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT))
+    if (adj.enhance) l.add(EnhEffect(lv ?: floatArrayOf(0f, 1f, 1f), adj.enhAmt))
     l.addAll(colorEffects(adj))
     return l
 }
@@ -515,6 +750,7 @@ fun saveEnhancedImage(ctx: Context, p: Project): Uri? = try {
         m.postRotate(deg)
         src = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
     }
+    if (p.adj.enhance) src = enhanceBitmapCpu(ctx, src, p.adj.enhAmt)
     val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
     val cv = Canvas(out)
     val paint = Paint()
