@@ -190,7 +190,6 @@ fun effParams(a: Adj): FloatArray {
         "bw" -> { st = -1f; ct += .1f }
         "vivid" -> { st += .45f; ct += .1f }
     }
-    if (a.enhance) { ct += .12f; st += .2f; br += .03f }
     return floatArrayOf(br.coerceIn(-1f, 1f), ct.coerceIn(-1f, 1f), st.coerceIn(-1f, 1f), wm.coerceIn(-1f, 1f))
 }
 
