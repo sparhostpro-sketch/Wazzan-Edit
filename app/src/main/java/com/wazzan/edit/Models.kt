@@ -203,7 +203,7 @@ data class Fx(
     val vignette: Float = 0f, val grain: Float = 0f, val bars: Float = 0f, val border: Float = 0f,
     val zoom: String = "none", val zoomAmt: Float = 0.25f,
     val seg: String = "none", val segColor: Int = android.graphics.Color.WHITE, val segWidth: Float = 0.012f,
-    val segGlow: Boolean = true, val segPreview: Boolean = false
+    val segGlow: Boolean = true, val segPreview: Boolean = true
 )
 
 data class Layer(
@@ -225,7 +225,7 @@ fun fxFromJ(o: JSONObject) = Fx(
     o.optDouble("gr", 0.0).toFloat(), o.optDouble("br", 0.0).toFloat(), o.optDouble("bd", 0.0).toFloat(),
     o.optString("zm", "none"), o.optDouble("za", 0.25).toFloat(),
     o.optString("sg", "none"), o.optInt("sc", android.graphics.Color.WHITE), o.optDouble("sw", 0.012).toFloat(),
-    o.optBoolean("sgl", true), o.optBoolean("spv", false)
+    o.optBoolean("sgl", true), o.optBoolean("spv", true)
 )
 
 fun Layer.toJ(): JSONObject = JSONObject().put("id", id).put("ty", type).put("src", src)
