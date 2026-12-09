@@ -197,6 +197,9 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
     DisposableEffect(Unit) {
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { syncAudio(isPlaying) }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                exo.setPlaybackSpeed(pNow.clips.getOrNull(exo.currentMediaItemIndex)?.speed ?: 1f)
+            }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 syncAudio(exo.isPlaying)
             }
@@ -242,14 +245,31 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
         })
         exo.prepare()
     }
+    fun previewItems(): List<MediaItem> = p.clips.map {
+        if (it.img) MediaItem.Builder().setUri(it.uri).setImageDurationMs(it.end - it.start).build()
+        else MediaItem.Builder().setUri(it.uri).setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(it.start).setEndPositionMs(it.end).build()
+        ).build()
+    }
+    // أي تعديل (ألوان/فلاتر/طبقات/نص/تأثيرات/تحسين) يتطبق على المعاينة فورًا:
+    // التأثيرات بتتسجل مع كل ستريم جديد، فبنعيد تشغيل نفس المقطع من نفس المكان
     LaunchedEffect(p.adj, p.texts, p.wm, p.fx, p.layers, enhMap, p.clips.firstOrNull()?.uri) {
-        delay(60)
+        delay(200)
         try {
-            val (w, h) = outSize(p, 540)
+            val (w, h) = outSize(p, 720)
             exo.setVideoEffects(videoFx(p.adj, w, h, null, p.clips.firstOrNull()?.let { enhMap[enhKey(it)] }) + composeFx(ctx, p, w, h, true))
-            // إعادة رسم الفريم الحالي عشان التعديل يظهر فورًا حتى والفيديو واقف
-            if (!exo.isPlaying && exo.mediaItemCount > 0) exo.seekTo(exo.currentMediaItemIndex, exo.currentPosition)
+            if (p.clips.isNotEmpty()) {
+                val idx = exo.currentMediaItemIndex.coerceIn(0, p.clips.lastIndex)
+                val pos = exo.currentPosition
+                val play = exo.playWhenReady
+                exo.setMediaItems(previewItems(), idx, pos)
+                exo.prepare()
+                exo.playWhenReady = play
+            }
         } catch (_: Exception) {}
+    }
+    LaunchedEffect(p.clips.map { it.speed }, selIdx) {
+        exo.setPlaybackSpeed(p.clips.getOrNull(exo.currentMediaItemIndex)?.speed ?: 1f)
     }
 
     // pickers
@@ -386,9 +406,18 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
                         Slider(
                             value = (c.end - c.start).toFloat(),
                             onValueChange = { v -> upd(si) { it.copy(dur = v.toLong(), start = 0, end = v.toLong()) } },
-                            valueRange = 1000f..15000f,
+                            valueRange = 500f..30000f,
                             colors = SliderDefaults.colors(thumbColor = cPink, activeTrackColor = cPur)
                         )
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(1000L, 2000L, 3000L, 5000L, 8000L, 10000L).forEach { d ->
+                                Chip("${d / 1000} ث", (c.end - c.start) == d) { upd(si) { it.copy(dur = d, start = 0, end = d) } }
+                            }
+                            Chip("تطبيق على كل الصور", false) {
+                                val d = c.end - c.start
+                                p = p.copy(clips = p.clips.map { if (it.img) it.copy(dur = d, start = 0, end = d) else it })
+                            }
+                        }
                     } else {
                         Text("المقطع ${si + 1}: ${fmt(c.start)} ← ${fmt(c.end)}  (من ${fmt(c.dur)})", fontSize = 13.sp)
                         RangeSlider(
