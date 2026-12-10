@@ -446,7 +446,85 @@ val studioTemplates = listOf(
     )
 )
 
-val builtinTemplates = studioTemplates + baseTemplates
+
+private data class ExtraTplSpec(
+    val name: String, val desc: String, val emoji: String,
+    val filter: String, val anim: String, val color: Int,
+    val count: Int, val duration: Long, val speed: Float,
+    val x: Float, val y: Float, val size: Float, val style: Int
+)
+
+private val extraTplSpecs = listOf(
+    ExtraTplSpec("حكاية على السما", "لقطة رأسية مع عبارة كبيرة وظهور هادئ", "☁️", "cool", "fade", 0xFFFFFFFF.toInt(), 1, 7000, 1f, .5f, .52f, .075f, 0),
+    ExtraTplSpec("كلام من القلب", "نص مركزي متحرك مع ألوان دافئة", "❤️", "warm", "pop", 0xFFFFE082.toInt(), 1, 6500, 1f, .5f, .70f, .075f, 1),
+    ExtraTplSpec("ليل المدينة", "مظهر ليلي بتباين قوي وكتابة نيون", "🌃", "cinema", "slide", 0xFF67E8F9.toInt(), 2, 3200, 1f, .5f, .82f, .065f, 2),
+    ExtraTplSpec("لقطة أبيض وأسود", "ستايل بورتريه كلاسيكي مع عنوان بسيط", "🖤", "bw", "fade", -1, 1, 6000, .85f, .5f, .5f, .08f, 3),
+    ExtraTplSpec("ذكريات متحركة", "عدة صور أو مقاطع مع انتقالات بصرية هادئة", "📸", "warm", "pop", 0xFFFFD166.toInt(), 4, 2200, 1f, .5f, .84f, .06f, 4),
+    ExtraTplSpec("ستايل فخم", "ألوان سينمائية ونص ذهبي في منتصف الشاشة", "👑", "cinema", "fade", 0xFFFFD700.toInt(), 1, 8000, 1f, .5f, .5f, .09f, 5),
+    ExtraTplSpec("اقتباس سريع", "عبارة قصيرة تظهر بقفزة مع لقطة واحدة", "💬", "vivid", "pop", -1, 1, 4500, 1f, .5f, .25f, .08f, 6),
+    ExtraTplSpec("مشهد درامي", "ظلال سينمائية وحبيبات فيلم وزووم بطيء", "🎞️", "bw", "fade", -1, 2, 4000, .8f, .5f, .78f, .07f, 7),
+    ExtraTplSpec("يوم في ثواني", "مونتاج سريع من خمس لقطات", "⚡", "vivid", "slide", 0xFFFFF176.toInt(), 5, 1300, 1f, .5f, .16f, .07f, 8),
+    ExtraTplSpec("صورة وحيدة", "حوّل صورة واحدة إلى فيديو بحركة زووم", "🖼️", "cinema", "fade", -1, 1, 9000, 1f, .5f, .88f, .06f, 9),
+    ExtraTplSpec("رسالة لنفسي", "نص متدرج الإحساس فوق خلفية هادئة", "✉️", "cool", "slide", 0xFFE0F2FE.toInt(), 1, 7000, 1f, .5f, .72f, .07f, 10),
+    ExtraTplSpec("فلاش باك", "تأثير قديم وألوان دافئة مع عنوان متحرك", "📼", "warm", "pop", 0xFFFFCC80.toInt(), 3, 2600, 1f, .5f, .2f, .075f, 11),
+    ExtraTplSpec("نيون بنفسجي", "تباين سينمائي وعبارة بنفسجية بارزة", "💜", "cinema", "pop", 0xFFD8B4FE.toInt(), 1, 6500, 1f, .5f, .82f, .085f, 12),
+    ExtraTplSpec("نيون أزرق", "ستايل بارد مع كتابة سماوية", "💠", "cool", "slide", 0xFF67E8F9.toInt(), 1, 6500, 1f, .5f, .82f, .085f, 13),
+    ExtraTplSpec("حركة بطيئة", "لقطات قليلة بسرعة بطيئة وألوان هادئة", "🐢", "cinema", "fade", -1, 2, 5000, .55f, .5f, .5f, .07f, 14),
+    ExtraTplSpec("مونتاج الأصدقاء", "أربع لقطات مع عنوان مرح", "🤝", "vivid", "pop", 0xFFFFF59D.toInt(), 4, 1800, 1f, .5f, .15f, .075f, 15),
+    ExtraTplSpec("ستايل أبيض نقي", "سطوع هادئ ونص أسود واضح", "🤍", "none", "fade", 0xFF202020.toInt(), 1, 6500, 1f, .5f, .5f, .075f, 16),
+    ExtraTplSpec("لقطة حماس", "ألوان قوية وزووم نابض وعنوان سريع", "🔥", "vivid", "pop", 0xFFFF5252.toInt(), 3, 1700, 1f, .5f, .18f, .085f, 17),
+    ExtraTplSpec("قصة في 3 مشاهد", "ثلاث لقطات مع عنوان وخاتمة", "📖", "cinema", "slide", -1, 3, 2800, 1f, .5f, .84f, .065f, 18),
+    ExtraTplSpec("كلمات الأغنية", "قالب لعبارات الأغنية التي تضيفها بنفسك", "🎵", "cool", "fade", -1, 1, 8000, 1f, .5f, .78f, .07f, 19),
+    ExtraTplSpec("نبضات سريعة", "لقطات قصيرة مناسبة للمزامنة مع الإيقاع", "🥁", "vivid", "pop", 0xFFFFD54F.toInt(), 5, 1100, 1f, .5f, .5f, .07f, 20),
+    ExtraTplSpec("صورة مع إطار", "إطار أنيق حول الصورة مع زووم تدريجي", "🪟", "cinema", "fade", -1, 1, 7000, 1f, .5f, .88f, .06f, 21),
+    ExtraTplSpec("أجواء مطر", "ألوان باردة ونص هادئ أسفل الفيديو", "🌧️", "cool", "fade", 0xFFE0F7FA.toInt(), 1, 7500, 1f, .5f, .83f, .07f, 22),
+    ExtraTplSpec("غروب دافئ", "درجات ذهبية وتباين ناعم", "🌅", "warm", "slide", 0xFFFFE0B2.toInt(), 2, 3500, 1f, .5f, .18f, .075f, 23),
+    ExtraTplSpec("ذكريات الطفولة", "ستايل قديم لصور ولقطات الذكريات", "🧸", "warm", "fade", 0xFFFFE0B2.toInt(), 5, 2000, 1f, .5f, .85f, .065f, 24),
+    ExtraTplSpec("بورتريه أنيق", "تركيز بصري على الشخص مع عنوان صغير", "📷", "cinema", "pop", -1, 1, 6000, 1f, .5f, .16f, .065f, 25),
+    ExtraTplSpec("ستايل أحمر", "ألوان قوية ولمسة حمراء للعناوين", "🔴", "vivid", "slide", 0xFFFF5252.toInt(), 2, 3000, 1f, .5f, .82f, .08f, 26),
+    ExtraTplSpec("ستايل أخضر", "درجات خضراء وإحساس طبيعي", "🌿", "warm", "fade", 0xFFB9F6CA.toInt(), 2, 3000, 1f, .5f, .82f, .075f, 27),
+    ExtraTplSpec("مربعات متحركة", "تقسيم الشاشة إلى أربعة إطارات", "🔲", "bw", "pop", -1, 1, 6500, 1f, .5f, .88f, .06f, 28),
+    ExtraTplSpec("شريط سينما", "شريطا سينما مع زووم وحبيبات فيلم", "🎥", "cinema", "fade", -1, 1, 7000, 1f, .5f, .84f, .07f, 29),
+    ExtraTplSpec("عنوان من الأعلى", "عنوان ينزلق من أعلى الشاشة", "⬇️", "vivid", "slide", -1, 2, 3000, 1f, .5f, .13f, .07f, 30),
+    ExtraTplSpec("عنوان من الأسفل", "عنوان يظهر أسفل الفيديو بحركة ناعمة", "⬆️", "cinema", "slide", -1, 2, 3000, 1f, .5f, .9f, .07f, 31),
+    ExtraTplSpec("حركة تكبير", "تكبير تدريجي على الصورة أو الفيديو", "🔎", "cinema", "fade", -1, 1, 7000, 1f, .5f, .5f, .07f, 32),
+    ExtraTplSpec("فيلم قديم", "ألوان قديمة وحبيبات وفينيت", "📽️", "warm", "fade", 0xFFFFE0B2.toInt(), 1, 8000, 1f, .5f, .85f, .065f, 33),
+    ExtraTplSpec("مقاطع متتابعة", "مونتاج من ست لقطات قصيرة", "🎬", "vivid", "pop", -1, 6, 1000, 1f, .5f, .5f, .07f, 34),
+    ExtraTplSpec("رسالة قصيرة", "عبارة واحدة بحركة ظهور واختفاء", "📝", "cool", "fade", -1, 1, 5000, 1f, .5f, .5f, .085f, 35),
+    ExtraTplSpec("حدود نيون", "حدود مضيئة حول الشخص مع عنوان", "✨", "cinema", "pop", 0xFF22D3EE.toInt(), 1, 6500, 1f, .5f, .84f, .07f, 36),
+    ExtraTplSpec("خاتمة احترافية", "قالب ختامي باسمك أو حسابك", "🏁", "bw", "slide", 0xFFFFD700.toInt(), 1, 6000, 1f, .5f, .5f, .08f, 37)
+)
+
+private fun makeExtraTemplates(): List<Template> = extraTplSpecs.mapIndexed { i, s ->
+    val fx = when (s.style % 10) {
+        0 -> Fx(vignette = .28f, zoom = "in", zoomAmt = .14f)
+        1 -> Fx(vignette = .35f, grain = .035f, zoom = "pulse", zoomAmt = .10f)
+        2 -> Fx(bars = .065f, vignette = .38f, grain = .045f, zoom = "in", zoomAmt = .16f)
+        3 -> Fx(vignette = .22f, grain = .025f)
+        4 -> Fx(zoom = "pulse", zoomAmt = .13f, border = .012f)
+        5 -> Fx(bars = .075f, vignette = .42f, grain = .05f)
+        6 -> Fx(zoom = "in", zoomAmt = .20f)
+        7 -> Fx(bars = .09f, vignette = .5f, grain = .075f, zoom = "out", zoomAmt = .16f)
+        8 -> Fx(zoom = "pulse", zoomAmt = .18f, blur = .08f, blurPulse = true)
+        else -> Fx(border = .025f, vignette = .25f, zoom = "in", zoomAmt = .12f)
+    }
+    val mainText = TextItem(
+        "اكتب عبارتك هنا", s.color, s.size, s.x, s.y, true,
+        if (s.style % 3 == 0) "sans-serif-black" else "sans-serif",
+        s.anim, 250L, (s.count * s.duration).coerceAtLeast(2500L)
+    )
+    val subtitle = if (s.style % 4 == 1 || s.style % 4 == 2)
+        listOf(TextItem("غيّر النص من المحرر", 0xCCFFFFFF.toInt(), .035f, .5f, .93f, false, "sans-serif", "fade", 900, (s.count * s.duration).coerceAtLeast(3000L)))
+    else emptyList()
+    Template(
+        "extra_${(i + 1).toString().padStart(2, '0')}", s.name, s.desc,
+        List(s.count) { Slot(s.duration, s.speed) },
+        Adj(filter = s.filter, contrast = if (s.filter == "bw") .12f else 0f),
+        listOf(mainText) + subtitle, null, .6f, "", true, s.emoji, fx
+    )
+}
+
+val builtinTemplates = studioTemplates + baseTemplates + makeExtraTemplates()
 
 // ===================== التخزين والمزامنة =====================
 fun prefs(ctx: Context) = ctx.getSharedPreferences("wz", Context.MODE_PRIVATE)
