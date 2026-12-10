@@ -272,18 +272,41 @@ fun TplCard(t: Template, onUse: (Template) -> Unit, onDelete: (() -> Unit)?) {
 fun TemplatesScreen(onUse: (Template) -> Unit, onCreate: () -> Unit) {
     val ctx = LocalContext.current
     var mine by remember { mutableStateOf(loadTemplates(ctx)) }
+    var query by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("الكل") }
+    val categories = listOf("الكل", "لقطة واحدة", "متعدد اللقطات", "سينمائي", "أبيض وأسود")
+    val filteredBuiltins = builtinTemplates.filter { t ->
+        val q = query.trim()
+        val matchesQuery = q.isBlank() || t.name.contains(q, true) || t.desc.contains(q, true)
+        val matchesCategory = when (category) {
+            "لقطة واحدة" -> t.slots.size == 1
+            "متعدد اللقطات" -> t.slots.size > 1
+            "سينمائي" -> t.adj.filter == "cinema" || t.fx.bars > 0f || t.fx.vignette > .3f
+            "أبيض وأسود" -> t.adj.filter == "bw"
+            else -> true
+        }
+        matchesQuery && matchesCategory
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("القوالب", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        GradButton("➕ إنشاء قالب", Modifier.fillMaxWidth()) { onCreate() }
+        Text("القوالب الجاهزة", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("${builtinTemplates.size} قالب قابل للتخصيص", fontSize = 13.sp, color = cPink)
+        GradButton("➕ إنشاء قالب خاص بي", Modifier.fillMaxWidth()) { onCreate() }
         Text(
-            "إنشاء قالب: اختار فيديوهات أو صور نموذجية، عدّل عليهم (قص، سرعة، فلاتر، نصوص متحركة، موسيقى)، وبعدين من تبويب 🧩 قالب اكتب الاسم واحفظ.",
+            "اختار القالب ثم حدّد الصور أو الفيديوهات. بعد فتح المحرر تقدر تغيّر النص ولونه وحركته، وتبدّل الصور والموسيقى وتعدّل الفلاتر والألوان. المعاينة تتحدث مع كل تعديل.",
             fontSize = 12.sp, color = Color.Gray
         )
+        OutlinedTextField(
+            value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
+            label = { Text("ابحث عن قالب") }, singleLine = true
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            categories.forEach { c -> Chip(c, category == c) { category = c } }
+        }
         if (mine.isNotEmpty()) {
-            Text("قوالبي", fontWeight = FontWeight.Bold)
+            Text("قوالبي المحفوظة (${mine.size})", fontWeight = FontWeight.Bold)
             mine.forEach { t ->
                 TplCard(t, onUse) {
                     File(tplDir(ctx), "${t.id}.json").delete()
@@ -291,8 +314,9 @@ fun TemplatesScreen(onUse: (Template) -> Unit, onCreate: () -> Unit) {
                 }
             }
         }
-        Text("قوالب جاهزة", fontWeight = FontWeight.Bold)
-        builtinTemplates.forEach { TplCard(it, onUse, null) }
+        Text("القوالب الجاهزة (${filteredBuiltins.size} من ${builtinTemplates.size})", fontWeight = FontWeight.Bold)
+        if (filteredBuiltins.isEmpty()) Text("مفيش قوالب مطابقة للبحث.", color = Color.Gray)
+        filteredBuiltins.forEach { TplCard(it, onUse, null) }
     }
 }
 
