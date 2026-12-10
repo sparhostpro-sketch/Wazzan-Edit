@@ -35,6 +35,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -187,9 +188,10 @@ fun App() {
     var startTab by remember { mutableStateOf("trim") }
     var pendingTab by remember { mutableStateOf("trim") }
     var pendingTpl by remember { mutableStateOf<Template?>(null) }
+    var selectedTemplate by remember { mutableStateOf<Template?>(null) }
     var createMode by remember { mutableStateOf(false) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
         if (uris.isNotEmpty()) scope.launch {
             val cl = uris.mapNotNull { persist(ctx, it); readClip(ctx, it) }
             if (cl.isEmpty()) toast(ctx, "مقدرتش أقرا الملفات")
@@ -201,11 +203,12 @@ fun App() {
             }
         }
     }
-    val tplPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    val tplPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
         val t = pendingTpl
         if (uris.isNotEmpty() && t != null) scope.launch {
             val cl = uris.mapNotNull { persist(ctx, it); readClip(ctx, it) }
             if (cl.isEmpty()) toast(ctx, "مقدرتش أقرا الملفات")
+            else if (cl.size != t.slots.size) toast(ctx, "القالب محتاج ${t.slots.size} لقطات، وأنت اخترت ${cl.size}. افتحه واختار العدد المطلوب.")
             else {
                 project = applyTemplate(t, cl, prefs(ctx).getString("wm", "") ?: "")
                 createMode = false
@@ -214,11 +217,12 @@ fun App() {
             }
         }
     }
-    fun newProject(tab: String, create: Boolean = false) { pendingTab = tab; createMode = create; picker.launch(arrayOf("video/*", "image/*")) }
+    fun launchGallery() { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+    fun newProject(tab: String, create: Boolean = false) { pendingTab = tab; createMode = create; launchGallery() }
     fun useTemplate(t: Template) {
         pendingTpl = t
         toast(ctx, "اختار ${t.slots.size} فيديو/صورة بالترتيب")
-        tplPicker.launch(arrayOf("video/*", "image/*"))
+        tplPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
     }
 
     when (screen) {
@@ -228,7 +232,11 @@ fun App() {
         else -> Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (screen) {
-                    "templates" -> TemplatesScreen(::useTemplate) { newProject("tpl", true) }
+                    "templates" -> TemplatesScreen(
+                        onPreview = { selectedTemplate = it; screen = "template_preview" },
+                        onCreate = { newProject("tpl", true) }
+                    )
+                    "template_preview" -> selectedTemplate?.let { t -> TemplatePreviewScreen(t, { useTemplate(t) }, { screen = "templates" }) }
                     "projects" -> ProjectsScreen { p -> project = p; createMode = false; startTab = "trim"; screen = "editor" }
                     "settings" -> SettingsScreen()
                     else -> HomeScreen({ newProject(it) }, { screen = "templates" }, { newProject("layers", true) })
@@ -250,73 +258,127 @@ fun App() {
 }
 
 @Composable
-fun TplCard(t: Template, onUse: (Template) -> Unit, onDelete: (() -> Unit)?) {
+fun TplCard(t: Template, onClick: (Template) -> Unit, onDelete: (() -> Unit)?) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(cCard).padding(12.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(cCard)
+            .clickable { onClick(t) }.padding(12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(cGrad), contentAlignment = Alignment.Center) {
-            Text(t.emoji, fontSize = 24.sp)
+        Box(Modifier.size(76.dp, 104.dp).clip(RoundedCornerShape(13.dp)).background(
+            Brush.linearGradient(listOf(cPur, cPink, Color(0xFF111827)))
+        ), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(t.emoji, fontSize = 29.sp)
+                Text("WZ", color = Color.White.copy(alpha = .8f), fontSize = 10.sp, fontWeight = FontWeight.Black)
+            }
         }
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(t.name, fontWeight = FontWeight.Bold)
-            Text(t.desc, fontSize = 12.sp, color = Color.Gray)
-            Text("${t.slots.size} مقطع • ${fmt(t.slots.sumOf { it.d })}", fontSize = 11.sp, color = cPink)
+            Text(t.desc, fontSize = 12.sp, color = Color.LightGray, maxLines = 2)
+            Text("${t.slots.size} لقطات  •  ${fmt(t.slots.sumOf { it.d })}", fontSize = 11.sp, color = cPink)
+            Text(if (t.previewUri != null) "▶ معاينة متاحة" else "قالب جاهز للتطبيق", fontSize = 10.sp, color = Color.Gray)
         }
-        GradButton("استخدم") { onUse(t) }
-        if (onDelete != null) TextButton(onClick = onDelete) { Text("🗑") }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("›", fontSize = 27.sp, color = Color.White)
+            if (onDelete != null) TextButton(onClick = onDelete) { Text("حذف", color = Color(0xFFFF7777), fontSize = 11.sp) }
+        }
     }
 }
 
 @Composable
-fun TemplatesScreen(onUse: (Template) -> Unit, onCreate: () -> Unit) {
+fun TemplatesScreen(onPreview: (Template) -> Unit, onCreate: () -> Unit) {
     val ctx = LocalContext.current
     var mine by remember { mutableStateOf(loadTemplates(ctx)) }
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("الكل") }
-    val categories = listOf("الكل", "لقطة واحدة", "متعدد اللقطات", "سينمائي", "أبيض وأسود")
-    val filteredBuiltins = builtinTemplates.filter { t ->
-        val q = query.trim()
-        val matchesQuery = q.isBlank() || t.name.contains(q, true) || t.desc.contains(q, true)
-        val matchesCategory = when (category) {
-            "لقطة واحدة" -> t.slots.size == 1
-            "متعدد اللقطات" -> t.slots.size > 1
-            "سينمائي" -> t.adj.filter == "cinema" || t.fx.bars > 0f || t.fx.vignette > .3f
-            "أبيض وأسود" -> t.adj.filter == "bw"
+    val all = remember(mine) { mine + builtinTemplates }
+    val filtered = all.filter { (query.isBlank() || it.name.contains(query, true) || it.desc.contains(query, true)) &&
+        (category == "الكل" || when (category) {
+            "سينمائي" -> it.adj.filter in listOf("cinema", "bw", "vintage")
+            "ألوان" -> it.adj.filter in listOf("warm", "vivid")
+            "حركة" -> it.texts.any { tx -> tx.anim != "none" } || it.fx.zoom != "none"
             else -> true
+        }) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("اكتشف القوالب", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                Text("قوالب فيديو جاهزة للتخصيص", fontSize = 12.sp, color = Color.Gray)
+            }
+            Text("${all.size} قالب", color = cPink, fontWeight = FontWeight.Bold)
         }
-        matchesQuery && matchesCategory
-    }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text("القوالب الجاهزة", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("${builtinTemplates.size} قالب قابل للتخصيص", fontSize = 13.sp, color = cPink)
-        GradButton("➕ إنشاء قالب خاص بي", Modifier.fillMaxWidth()) { onCreate() }
-        Text(
-            "اختار القالب ثم حدّد الصور أو الفيديوهات. بعد فتح المحرر تقدر تغيّر النص ولونه وحركته، وتبدّل الصور والموسيقى وتعدّل الفلاتر والألوان. المعاينة تتحدث مع كل تعديل.",
-            fontSize = 12.sp, color = Color.Gray
-        )
-        OutlinedTextField(
-            value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
-            label = { Text("ابحث عن قالب") }, singleLine = true
-        )
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            categories.forEach { c -> Chip(c, category == c) { category = c } }
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("ابحث عن قالب") }, leadingIcon = { Text("⌕", fontSize = 22.sp) })
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("الكل", "سينمائي", "ألوان", "حركة").forEach { cat ->
+                val selected = category == cat
+                Surface(shape = RoundedCornerShape(30.dp), color = if (selected) cPur else cCard,
+                    modifier = Modifier.clickable { category = cat }) {
+                    Text(cat, Modifier.padding(horizontal = 16.dp, vertical = 9.dp), color = Color.White, fontSize = 12.sp)
+                }
+            }
         }
+        GradButton("＋  ADMIN | استوديو إنشاء القوالب", Modifier.fillMaxWidth()) { onCreate() }
+        Text("من الاستوديو تقدر تضيف فيديوهات وصور وموسيقى من جهازك، وتتحكم في النصوص والفلاتر والتأثيرات، ثم تحفظ القالب باسمك.", color = Color.Gray, fontSize = 12.sp)
         if (mine.isNotEmpty()) {
-            Text("قوالبي المحفوظة (${mine.size})", fontWeight = FontWeight.Bold)
-            mine.forEach { t ->
-                TplCard(t, onUse) {
+            Text("قوالبي", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            mine.filter { query.isBlank() || it.name.contains(query, true) }.forEach { t ->
+                TplCard(t, onPreview) {
                     File(tplDir(ctx), "${t.id}.json").delete()
                     mine = loadTemplates(ctx)
                 }
             }
         }
-        Text("القوالب الجاهزة (${filteredBuiltins.size} من ${builtinTemplates.size})", fontWeight = FontWeight.Bold)
-        if (filteredBuiltins.isEmpty()) Text("مفيش قوالب مطابقة للبحث.", color = Color.Gray)
-        filteredBuiltins.forEach { TplCard(it, onUse, null) }
+        Text("قوالب Wazzan الجاهزة", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        filtered.filter { it.builtin }.forEach { t -> TplCard(t, onPreview, null) }
+        if (filtered.isEmpty()) Text("مفيش قوالب مطابقة للبحث.", color = Color.Gray)
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+fun TemplatePreviewScreen(t: Template, onUse: () -> Unit, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val player = remember(t.id) { ExoPlayer.Builder(ctx).build() }
+    val musicPlayer = remember(t.id) { ExoPlayer.Builder(ctx).build() }
+    DisposableEffect(t.id) { onDispose { player.release(); musicPlayer.release() } }
+    LaunchedEffect(t.previewUri, t.previewIsImage) {
+        val uri = t.previewUri
+        if (uri != null) {
+            val item = if (t.previewIsImage) MediaItem.Builder().setUri(uri).setImageDurationMs(12000).build() else MediaItem.fromUri(uri)
+            player.setMediaItem(item); player.repeatMode = Player.REPEAT_MODE_ONE
+            player.volume = if (t.music != null) 0f else 1f
+            player.prepare(); player.playWhenReady = true
+        }
+    }
+    LaunchedEffect(t.music) {
+        t.music?.let { musicPlayer.setMediaItem(MediaItem.fromUri(it)); musicPlayer.repeatMode = Player.REPEAT_MODE_ONE; musicPlayer.volume = t.musicVol.coerceIn(0f, 1f); musicPlayer.prepare(); musicPlayer.playWhenReady = true }
+    }
+    Column(Modifier.fillMaxSize().background(cBg).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("‹ رجوع") }
+            Spacer(Modifier.weight(1f))
+            Text("معاينة القالب", fontWeight = FontWeight.Bold)
+        }
+        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(22.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
+            if (t.previewUri != null) {
+                AndroidView(factory = { c -> PlayerView(c).apply { this.player = player; useController = true; setShowNextButton(false); setShowPreviousButton(false) } }, modifier = Modifier.fillMaxSize())
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(t.emoji, fontSize = 64.sp)
+                    Text(t.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Text("القالب ده محتاج تختار صورك أو فيديوهاتك عشان تشوف النتيجة النهائية.", color = Color.LightGray, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp))
+                }
+            }
+        }
+        Text(t.name, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(t.desc, color = Color.Gray, fontSize = 13.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("${t.slots.size} لقطات", color = cPink)
+            Text("${fmt(t.slots.sumOf { it.d })} تقريبًا", color = Color.Gray)
+            Text(if (t.music != null) "🎵 موسيقى مرفقة" else "🎵 أضف موسيقاك", color = Color.Gray)
+        }
+        GradButton("استخدام القالب  ← اختيار الصور والفيديوهات", Modifier.fillMaxWidth()) { onUse() }
+        Text("سيتم فتح معرض الصور والفيديوهات في هاتفك. اختار اللقطات بالترتيب المطلوب.", color = Color.Gray, fontSize = 11.sp)
     }
 }
 
