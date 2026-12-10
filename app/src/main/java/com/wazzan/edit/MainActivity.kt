@@ -344,14 +344,14 @@ fun TemplatePreviewScreen(t: Template, onUse: () -> Unit, onBack: () -> Unit) {
     LaunchedEffect(t.previewUri, t.previewIsImage) {
         val uri = t.previewUri
         if (uri != null) {
-            val item = if (t.previewIsImage) MediaItem.Builder().setUri(uri).setImageDurationMs(12000).build() else MediaItem.fromUri(uri)
+            val item = if (t.previewIsImage) MediaItem.Builder().setUri(Uri.parse(uri)).setImageDurationMs(12000).build() else MediaItem.fromUri(Uri.parse(uri))
             player.setMediaItem(item); player.repeatMode = Player.REPEAT_MODE_ONE
             player.volume = if (t.music != null) 0f else 1f
             player.prepare(); player.playWhenReady = true
         }
     }
     LaunchedEffect(t.music) {
-        t.music?.let { musicPlayer.setMediaItem(MediaItem.fromUri(it)); musicPlayer.repeatMode = Player.REPEAT_MODE_ONE; musicPlayer.volume = t.musicVol.coerceIn(0f, 1f); musicPlayer.prepare(); musicPlayer.playWhenReady = true }
+        t.music?.let { musicPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(it))); musicPlayer.repeatMode = Player.REPEAT_MODE_ONE; musicPlayer.volume = t.musicVol.coerceIn(0f, 1f); musicPlayer.prepare(); musicPlayer.playWhenReady = true }
     }
     Column(Modifier.fillMaxSize().background(cBg).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
