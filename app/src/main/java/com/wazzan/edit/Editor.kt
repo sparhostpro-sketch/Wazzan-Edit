@@ -161,6 +161,28 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.DataOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteOrder
+import kotlin.math.sqrt
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.State
+import androidx.activity.result.PickVisualMediaRequest
 
 // ===================== المحرر =====================
 @Composable
@@ -182,11 +204,14 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
     val voice = remember { ExoPlayer.Builder(ctx).build() }
     DisposableEffect(Unit) { onDispose { music.release(); voice.release() } }
     val pNow by rememberUpdatedState(p)
+    val posState = remember { mutableLongStateOf(0L) }
     fun globalMs(): Long {
         val q = pNow
-        var gp = exo.currentPosition
-        for (i in 0 until exo.currentMediaItemIndex.coerceAtMost(q.clips.size)) gp += q.clips[i].end - q.clips[i].start
-        return gp
+        if (q.clips.isEmpty()) return 0L
+        val idx = exo.currentMediaItemIndex.coerceIn(0, q.clips.lastIndex)
+        var gp = 0L
+        for (i in 0 until idx) gp += ((q.clips[i].end - q.clips[i].start) / q.clips[i].speed).toLong()
+        return gp + (exo.currentPosition / q.clips[idx].speed).toLong()
     }
     fun syncAudio(playing: Boolean) {
         val gp = globalMs()
@@ -221,12 +246,76 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
     }
     // زمن المعاينة لحركة النص
     LaunchedEffect(Unit) {
-        while (true) { PV.ms = globalMs(); delay(33) }
+        while (true) { val g = globalMs(); PV.ms = g; posState.longValue = g; delay(33) }
     }
 
+    val undoStack = remember { mutableStateListOf<Project>() }
+    val redoStack = remember { mutableStateListOf<Project>() }
+    var committed by remember { mutableStateOf(init) }
+    var applying by remember { mutableStateOf(false) }
+    LaunchedEffect(p) {
+        if (applying) { applying = false; committed = p; return@LaunchedEffect }
+        delay(500)
+        if (p != committed) {
+            undoStack.add(committed)
+            if (undoStack.size > 50) undoStack.removeAt(0)
+            redoStack.clear()
+            committed = p
+        }
+    }
+    fun flushPending() {
+        if (p != committed) { undoStack.add(committed); redoStack.clear(); committed = p }
+    }
+    fun doUndo() {
+        flushPending()
+        if (undoStack.isNotEmpty()) { redoStack.add(p); applying = true; p = undoStack.removeAt(undoStack.lastIndex) }
+    }
+    fun doRedo() {
+        flushPending()
+        if (redoStack.isNotEmpty()) { undoStack.add(p); applying = true; p = redoStack.removeAt(redoStack.lastIndex) }
+    }
+    var pxPerSec by remember { mutableFloatStateOf(60f) }
+    var beats by remember { mutableStateOf<List<Long>>(emptyList()) }
+    var beatStep by remember { mutableIntStateOf(1) }
+    var beatBusy by remember { mutableStateOf(false) }
+    var capBusy by remember { mutableStateOf("") }
+    var capLang by remember { mutableStateOf(prefs(ctx).getString("capLang", "ar") ?: "ar") }
+    var tplDesc by remember { mutableStateOf("") }
+    var tplCat by remember { mutableStateOf("tiktok") }
+    var tplCover by remember { mutableStateOf<String?>(null) }
+    var tplPreview by remember { mutableStateOf<String?>(null) }
+    var prevBusy by remember { mutableStateOf(false) }
+    var prevProg by remember { mutableIntStateOf(0) }
+    var prevTr by remember { mutableStateOf<Transformer?>(null) }
+    LaunchedEffect(prevBusy) {
+        while (prevBusy) {
+            val h = ProgressHolder()
+            prevTr?.getProgress(h)
+            prevProg = h.progress
+            delay(400)
+        }
+    }
     var selLayer by remember { mutableIntStateOf(-1) }
     fun setFx(f: (Fx) -> Fx) { p = p.copy(fx = f(p.fx)) }
     fun addLayer(l: Layer) { p = p.copy(layers = p.layers + l); selLayer = p.layers.lastIndex }
+    fun clipStartMs(i: Int): Long {
+        var cum = 0L
+        for (k in 0 until i) cum += ((p.clips[k].end - p.clips[k].start) / p.clips[k].speed).toLong()
+        return cum
+    }
+    fun seekGlobal(ms: Long) {
+        var cum = 0L
+        for (i in p.clips.indices) {
+            val c = p.clips[i]
+            val d = ((c.end - c.start) / c.speed).toLong()
+            if (ms < cum + d || i == p.clips.lastIndex) {
+                exo.seekTo(i, ((ms - cum).coerceAtLeast(0L) * c.speed).toLong())
+                selIdx = i
+                return
+            }
+            cum += d
+        }
+    }
     fun upd(i: Int, f: (Clip) -> Clip) { p = p.copy(clips = p.clips.mapIndexed { k, c -> if (k == i) f(c) else c }) }
 
     // المعاينة
@@ -273,14 +362,20 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
     }
 
     // pickers
-    val addVideo = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        scope.launch {
-            val cl = uris.mapNotNull { persist(ctx, it); readClip(ctx, it) }
+    val addVideo = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
+        if (uris.isNotEmpty()) scope.launch {
+            val cl = uris.mapNotNull { importClip(ctx, it) }
             if (cl.isNotEmpty()) p = p.copy(clips = p.clips + cl)
         }
     }
-    val pickLayerImg = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
-        if (u != null) { persist(ctx, u); addLayer(Layer(UUID.randomUUID().toString(), "img", u.toString())) }
+    val pickLayerImg = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u ->
+        if (u != null) scope.launch {
+            val f = copyToMedia(ctx, u)
+            if (f != null) addLayer(Layer(UUID.randomUUID().toString(), "img", Uri.fromFile(f).toString()))
+        }
+    }
+    val pickCover = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u ->
+        if (u != null) scope.launch { val f = copyToMedia(ctx, u); if (f != null) tplCover = Uri.fromFile(f).toString() }
     }
     val pickMusic = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
         if (u != null) { persist(ctx, u); p = p.copy(music = u.toString()) }
@@ -344,6 +439,7 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
     var tStart by remember { mutableFloatStateOf(0f) }
     var tEnd by remember { mutableFloatStateOf(0f) }
     var tplName by remember { mutableStateOf("") }
+    var tplBeat by remember { mutableStateOf(false) }
     val totalSec = (totalMs(p) / 1000f).coerceAtLeast(1f)
     val animLabels = mapOf("none" to "بدون حركة", "fade" to "ظهور تدريجي", "slide" to "انزلاق", "pop" to "تكبير")
 
@@ -365,37 +461,49 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
                 }
             }, modifier = Modifier.fillMaxSize())
         }
-        // التايم لاين
-        LazyRow(
-            Modifier.fillMaxWidth().height(82.dp), contentPadding = PaddingValues(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        // أدوات التايم لاين: تراجع / إعادة / إضافة / تكبير
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            itemsIndexed(p.clips) { i, c ->
-                val shape = RoundedCornerShape(10.dp)
-                Box(
-                    Modifier.size(width = 96.dp, height = 66.dp).clip(shape)
-                        .border(if (i == si) 2.dp else 0.dp, cPink, shape)
-                        .clickable { selIdx = i; exo.seekTo(i, 0) }
-                ) {
-                    Thumb(c)
-                    Text(
-                        (if (c.img) "🖼 " else "") + fmt(((c.end - c.start) / c.speed).toLong()) + if (c.speed != 1f) " x${c.speed}" else "",
-                        Modifier.align(Alignment.BottomStart).background(Color(0x99000000)).padding(horizontal = 4.dp),
-                        fontSize = 10.sp
-                    )
+            Text("↶", fontSize = 22.sp, color = if (undoStack.isNotEmpty()) Color.White else Color.Gray,
+                modifier = Modifier.clickable { doUndo() }.padding(8.dp))
+            Text("↷", fontSize = 22.sp, color = if (redoStack.isNotEmpty()) Color.White else Color.Gray,
+                modifier = Modifier.clickable { doRedo() }.padding(8.dp))
+            Spacer(Modifier.weight(1f))
+            Chip("＋ مقطع/صورة", false) { addVideo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+            Text("🔍−", Modifier.clickable { pxPerSec = (pxPerSec / 1.4f).coerceAtLeast(15f) }.padding(8.dp))
+            Text("🔍＋", Modifier.clickable { pxPerSec = (pxPerSec * 1.4f).coerceAtMost(240f) }.padding(8.dp))
+        }
+        Box(Modifier.fillMaxWidth().height(150.dp).padding(horizontal = 4.dp)) {
+            TimelineView(
+                p, si, selLayer, posState, beats, pxPerSec,
+                onSelClip = { i -> selIdx = i; seekGlobal(clipStartMs(i)) },
+                onSeek = { ms -> seekGlobal(ms) },
+                onMoveClip = { from, to ->
+                    val l = p.clips.toMutableList()
+                    val c = l.removeAt(from)
+                    l.add(to, c)
+                    p = p.copy(clips = l)
+                    selIdx = to
+                },
+                onSelLayer = { i -> selLayer = i; tab = "layers" },
+                onSelText = { _ -> tab = "text" },
+                onShiftLayer = { i, d ->
+                    p = p.copy(layers = p.layers.mapIndexed { k, l ->
+                        if (k == i) l.copy(startMs = (l.startMs + d).coerceAtLeast(0L), endMs = if (l.endMs > 0) (l.endMs + d).coerceAtLeast(1L) else 0L) else l
+                    })
+                },
+                onShiftText = { i, d ->
+                    p = p.copy(texts = p.texts.mapIndexed { k, t ->
+                        if (k == i) t.copy(startMs = (t.startMs + d).coerceAtLeast(0L), endMs = if (t.endMs > 0) (t.endMs + d).coerceAtLeast(1L) else 0L) else t
+                    })
                 }
-            }
-            item {
-                Box(
-                    Modifier.size(width = 56.dp, height = 66.dp).clip(RoundedCornerShape(10.dp)).background(cCard2)
-                        .clickable { addVideo.launch(arrayOf("video/*", "image/*")) },
-                    contentAlignment = Alignment.Center
-                ) { Text("＋", fontSize = 24.sp) }
-            }
+            )
         }
         // لوحة الأداة
         Column(
-            Modifier.fillMaxWidth().height(220.dp).background(cCard).verticalScroll(rememberScrollState()).padding(12.dp),
+            Modifier.fillMaxWidth().height(190.dp).background(cCard).verticalScroll(rememberScrollState()).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val c = p.clips[si]
@@ -514,6 +622,40 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
                         }
                     }
                     OutlinedTextField(p.wm, { p = p.copy(wm = it) }, Modifier.fillMaxWidth(), label = { Text("علامة مائية باسم قناتك") })
+                    Text("🗣 ترجمة تلقائية للكلام (إنترنت + مفتاح Groq من الإعدادات)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Chip(if (capBusy.isEmpty()) "🗣 ابدأ الترجمة" else "جاري...", false) {
+                            val key = prefs(ctx).getString("groq", "") ?: ""
+                            if (key.isBlank()) toast(ctx, "حط مفتاح Groq في الإعدادات الأول")
+                            else if (capBusy.isEmpty()) {
+                                scope.launch {
+                                    try {
+                                        val outT = mutableListOf<TextItem>()
+                                        var cum = 0L
+                                        for ((i, cl) in p.clips.withIndex()) {
+                                            val d = ((cl.end - cl.start) / cl.speed).toLong()
+                                            if (!cl.img) {
+                                                capBusy = "جاري تفريغ كلام المقطع ${i + 1}..."
+                                                val segs = withContext(Dispatchers.IO) { captionsForClip(ctx, key, cl, capLang) }
+                                                segs.forEach { (st, en, tx) ->
+                                                    outT.add(TextItem(tx, WHITE, 0.05f, 0.5f, 0.82f, true, "sans-serif", "fade",
+                                                        cum + (st / cl.speed).toLong(), cum + (en / cl.speed).toLong()))
+                                                }
+                                            }
+                                            cum += d
+                                        }
+                                        p = p.copy(texts = p.texts + outT)
+                                        toast(ctx, "اتضاف ${outT.size} سطر ترجمة")
+                                    } catch (e: Exception) { toast(ctx, "فشلت الترجمة: ${e.message}") }
+                                    capBusy = ""
+                                }
+                            }
+                        }
+                        listOf("ar" to "عربي", "en" to "English", "" to "تلقائي").forEach { (k, n) ->
+                            Chip(n, capLang == k) { capLang = k; prefs(ctx).edit().putString("capLang", k).apply() }
+                        }
+                    }
+                    if (capBusy.isNotEmpty()) Text(capBusy, fontSize = 12.sp, color = cPink)
                 }
                 "filter" -> {
                     Text("فلاتر وتأثيرات سينمائية", fontSize = 13.sp)
@@ -558,11 +700,33 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
                         if (p.voice != null) Chip("حذف التعليق", false) { p = p.copy(voice = null) }
                     }
                     if (p.music != null) LSlider("صوت الموسيقى", p.musicVol, 0f..1.5f) { p = p.copy(musicVol = it) }
+                    Text("🥁 المزامنة مع الإيقاع", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Chip(if (beatBusy) "جاري التحليل..." else "🥁 تحليل إيقاع الموسيقى", false) {
+                            val m = p.music
+                            if (m == null) toast(ctx, "ضيف موسيقى الأول")
+                            else if (!beatBusy) {
+                                beatBusy = true
+                                scope.launch {
+                                    val b = withContext(Dispatchers.IO) { try { detectBeats(ctx, m, 180000L) } catch (e: Exception) { emptyList<Long>() } }
+                                    beats = b
+                                    beatBusy = false
+                                    toast(ctx, if (b.isEmpty()) "ماقدرتش ألقى إيقاع" else "لقيت ${b.size} ضربة")
+                                }
+                            }
+                        }
+                        listOf(1, 2, 4).forEach { n -> Chip("كل $n ضربة", beatStep == n) { beatStep = n } }
+                        Chip("✂️ قص على الإيقاع", false) {
+                            if (beats.isEmpty()) toast(ctx, "حلل الإيقاع الأول") else p = quantizeToBeats(p, beats, beatStep)
+                        }
+                        if (beats.isNotEmpty()) Chip("مسح العلامات", false) { beats = emptyList() }
+                    }
+                    Text("علامات الإيقاع بتظهر بالوردي على مسطرة التايم لاين، والقص بيتم لما تدوس الزرار بس.", fontSize = 12.sp, color = Color.Gray)
                     Text("لو المشروع فيه صور، صوت الفيديوهات الأصلي بيتشال في التصدير وتفضل الموسيقى والتعليق.", fontSize = 12.sp, color = Color.Gray)
                 }
                 "layers" -> {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Chip("🖼 صورة", false) { pickLayerImg.launch(arrayOf("image/*")) }
+                        Chip("🖼 صورة", false) { pickLayerImg.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                         Chip("▭ إطار", false) { addLayer(Layer(UUID.randomUUID().toString(), "frame", "")) }
                         listOf("😀", "🔥", "❤️", "⭐", "✨", "💥", "👑", "🎬", "👍", "😂").forEach { e ->
                             Chip(e, false) { addLayer(Layer(UUID.randomUUID().toString(), "emoji", e, scale = 1f)) }
@@ -711,16 +875,78 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
                     LSlider("تقريب الإطارات", p.fx.tileZoom, 1f..2.5f) { v -> setFx { it.copy(tileZoom = v) } }
                     Text("كل إطار بيعرض جزء مختلف من نفس الفيديو.", fontSize = 12.sp, color = Color.Gray)
                 }
+                "trans" -> {
+                    if (si == 0) Text("الانتقال بيتحط عند بداية المقطع، اختار المقطع التاني أو اللي بعده من التايم لاين.", fontSize = 13.sp)
+                    else {
+                        Text("🔀 الانتقال عند بداية المقطع ${si + 1}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("none" to "بدون", "fade" to "تعتيم", "flash" to "وميض", "zoom" to "زووم بلور",
+                                "whip" to "سحب", "shake" to "اهتزاز", "glitch" to "جليتش").forEach { (k, n) ->
+                                Chip(n, c.trans == k) { upd(si) { it.copy(trans = k) } }
+                            }
+                        }
+                        LSlider("مدة الانتقال ${c.transMs} مللي", c.transMs.toFloat(), 200f..1500f) { v -> upd(si) { it.copy(transMs = v.toLong()) } }
+                        Chip("تطبيق على كل الانتقالات", false) {
+                            p = p.copy(clips = p.clips.mapIndexed { i, x -> if (i > 0) x.copy(trans = c.trans, transMs = c.transMs) else x })
+                        }
+                        Text("دي تأثيرات على لحظة القطع (تعتيم/وميض/زووم/سحب/اهتزاز/جليتش)، مش تداخل بين مقطعين.", fontSize = 12.sp, color = Color.Gray)
+                    }
+                }
                 "tpl" -> {
-                    Text("🧩 إنشاء قالب", fontWeight = FontWeight.Bold)
-                    OutlinedTextField(tplName, { tplName = it }, Modifier.fillMaxWidth(), label = { Text("اسم القالب") })
-                    Text(
-                        "القالب بيحفظ: عدد المقاطع ومدة كل مقطع وسرعته، الفلتر والألوان، النصوص بحركتها وتوقيتها، والموسيقى. أي حد يستخدمه يختار فيديوهاته وصوره بس.",
-                        fontSize = 12.sp, color = Color.Gray
-                    )
+                    Text("🧩 إنشاء قالب (إدارة القوالب)", fontWeight = FontWeight.Bold)
+                    OutlinedTextField(tplName, { tplName = it }, Modifier.fillMaxWidth(), label = { Text("اسم القالب") }, singleLine = true)
+                    OutlinedTextField(tplDesc, { tplDesc = it }, Modifier.fillMaxWidth(), label = { Text("وصف القالب") })
+                    Text("التصنيف", fontSize = 13.sp)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        tplCategories.filter { it.first != "all" }.forEach { (k, n) -> Chip(n, tplCat == k) { tplCat = k } }
+                    }
+                    Text("صورة الغلاف: ${if (tplCover != null) "تم الاختيار ✅" else "لسه"}", fontSize = 13.sp)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Chip("🖼 من المعرض", false) { pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                        Chip("🎞 من أول لقطة", false) {
+                            val c0 = p.clips.firstOrNull()
+                            scope.launch {
+                                val u = if (c0 == null) null else withContext(Dispatchers.IO) { makeCoverFromClip(ctx, c0) }
+                                if (u != null) { tplCover = u; toast(ctx, "اتعمل الغلاف ✅") } else toast(ctx, "تعذر عمل الغلاف")
+                            }
+                        }
+                        if (tplCover != null) Chip("حذف الغلاف", false) { tplCover = null }
+                    }
+                    Text("فيديو المعاينة: ${if (tplPreview != null) "جاهز ✅" else "لسه"}", fontSize = 13.sp)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Chip(if (prevBusy) "جاري إنشاء المعاينة $prevProg%" else "🎬 إنشاء فيديو معاينة من تعديلك", false) {
+                            if (!prevBusy) {
+                                prevBusy = true
+                                prevProg = 0
+                                exo.pause()
+                                scope.launch {
+                                    try {
+                                        val m = if (p.adj.enhance) withContext(Dispatchers.IO) { p.clips.associate { enhKey(it) to analyzeClip(ctx, it) } } else emptyMap()
+                                        prevTr = runExport(ctx, p, 480, 1, m, false) { u, e ->
+                                            prevBusy = false
+                                            if (u != null) { tplPreview = u.toString(); toast(ctx, "اتعملت المعاينة ✅") }
+                                            else toast(ctx, "فشل إنشاء المعاينة: ${e ?: ""}")
+                                        }
+                                    } catch (e: Exception) { prevBusy = false; toast(ctx, "فشل: ${e.message}") }
+                                }
+                            }
+                        }
+                        if (tplPreview != null) Chip("حذف المعاينة", false) { tplPreview = null }
+                    }
+                    Text("القالب بيحفظ: عدد اللقطات ومدة كل واحدة وسرعتها وانتقالها، الفلتر والتأثيرات، النصوص بحركتها وتوقيتها، الطبقات، والموسيقى.", fontSize = 12.sp, color = Color.Gray)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("قص تلقائي على إيقاع الموسيقى عند الاستخدام (لازم موسيقى)", Modifier.weight(1f), fontSize = 12.sp)
+                        Switch(tplBeat, { tplBeat = it })
+                    }
                     GradButton("💾 حفظ كقالب") {
                         if (tplName.isBlank()) toast(ctx, "اكتب اسم القالب الأول")
-                        else { saveTemplate(ctx, buildTemplate(p, tplName.trim())); toast(ctx, "اتحفظ في صفحة القوالب ✅") }
+                        else {
+                            saveTemplate(
+                                ctx,
+                                buildTemplate(p, tplName.trim(), if (tplBeat && p.music != null) beatStep else 0, tplDesc.trim(), tplCat, tplCover, tplPreview)
+                            )
+                            toast(ctx, "اتحفظ في صفحة القوالب ✅")
+                        }
                     }
                 }
             }
@@ -731,11 +957,11 @@ fun Editor(init: Project, startTab: String, create: Boolean, onBack: (Project) -
                 Triple("layers", "🧱", "طبقات"), Triple("seg", "✂️", "عزل شخص"), Triple("fx", "🎬", "تأثيرات"),
                 Triple("split", "🔲", "تقسيم"), Triple("text", "🔤", "نص"), Triple("filter", "⭐", "فلاتر"),
                 Triple("color", "🎨", "ألوان"), Triple("audio", "🎵", "صوت"), Triple("trim", "⏱", "قص"),
-                Triple("tpl", "🧩", "قالب")
+                Triple("trans", "🔀", "انتقالات"), Triple("tpl", "🧩", "قالب")
             ) else listOf(
                 Triple("trim", "✂️", "قص"), Triple("speed", "⏱", "سرعة"), Triple("text", "🔤", "نص"),
                 Triple("filter", "⭐", "فلاتر"), Triple("color", "🎨", "ألوان"), Triple("audio", "🎵", "صوت"),
-                Triple("enhance", "🪄", "تحسين"), Triple("tpl", "🧩", "قالب")
+                Triple("enhance", "🪄", "تحسين"), Triple("trans", "🔀", "انتقالات"), Triple("tpl", "🧩", "قالب")
             )).forEach { (k, e, l) ->
                 Column(Modifier.clickable { tab = k }.padding(horizontal = 16.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(e, fontSize = 20.sp)
