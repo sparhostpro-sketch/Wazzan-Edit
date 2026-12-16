@@ -161,6 +161,28 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.DataOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteOrder
+import kotlin.math.sqrt
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.State
+import android.webkit.MimeTypeMap
 
 
 // ===================== إعدادات السيرفر (Supabase) =====================
@@ -179,7 +201,8 @@ val cPink = Color(0xFFEC4899)
 val cGrad = Brush.horizontalGradient(listOf(cPink, cPur))
 
 // ===================== الموديلات =====================
-data class Clip(val uri: String, val dur: Long, val start: Long, val end: Long, val speed: Float, val w: Int, val h: Int, val img: Boolean = false)
+data class Clip(val uri: String, val dur: Long, val start: Long, val end: Long, val speed: Float, val w: Int, val h: Int, val img: Boolean = false,
+    val trans: String = "none", val transMs: Long = 500)
 data class TextItem(
     val text: String, val color: Int, val size: Float, val x: Float, val y: Float, val bold: Boolean, val font: String,
     val anim: String = "none", val startMs: Long = 0, val endMs: Long = 0
@@ -244,21 +267,22 @@ fun layerFromJ(o: JSONObject) = Layer(
     o.optString("ea", "out"), o.optInt("co", android.graphics.Color.WHITE), o.optDouble("th", 0.012).toFloat()
 )
 
-data class Slot(val d: Long, val sp: Float)
+data class Slot(val d: Long, val sp: Float, val trans: String = "none", val transMs: Long = 500)
 data class Template(
     val id: String, val name: String, val desc: String, val slots: List<Slot>, val adj: Adj,
     val texts: List<TextItem>, val music: String?, val musicVol: Float, val wm: String,
     val builtin: Boolean = false, val emoji: String = "🎞",
     val fx: Fx = Fx(), val layers: List<Layer> = emptyList(),
-    val previewUri: String? = null, val previewIsImage: Boolean = false
+    val previewUri: String? = null, val previewIsImage: Boolean = false,
+    val category: String = "tiktok", val coverUri: String? = null, val beatStep: Int = 0
 )
 
 fun Clip.toJ(): JSONObject = JSONObject().put("u", uri).put("d", dur).put("s", start).put("e", end)
-    .put("sp", speed.toDouble()).put("w", w).put("h", h).put("i", img)
+    .put("sp", speed.toDouble()).put("w", w).put("h", h).put("i", img).put("tr", trans).put("tm", transMs)
 
 fun clipFromJ(c: JSONObject) = Clip(
     c.getString("u"), c.getLong("d"), c.getLong("s"), c.getLong("e"), c.getDouble("sp").toFloat(),
-    c.getInt("w"), c.getInt("h"), c.optBoolean("i", false)
+    c.getInt("w"), c.getInt("h"), c.optBoolean("i", false), c.optString("tr", "none"), c.optLong("tm", 500)
 )
 
 fun TextItem.toJ(): JSONObject = JSONObject().put("t", text).put("c", color).put("z", size.toDouble())
@@ -307,12 +331,13 @@ fun projectFromJson(o: JSONObject): Project {
 
 fun Template.toJson(): JSONObject = JSONObject().apply {
     put("id", id); put("name", name); put("desc", desc); put("e", emoji)
-    put("slots", JSONArray(slots.map { JSONObject().put("d", it.d).put("s", it.sp.toDouble()) }))
+    put("slots", JSONArray(slots.map { JSONObject().put("d", it.d).put("s", it.sp.toDouble()).put("t", it.trans).put("tm", it.transMs) }))
     put("adj", adj.toJ())
     put("texts", JSONArray(texts.map { it.toJ() }))
     put("m", music ?: JSONObject.NULL); put("mv", musicVol.toDouble()); put("wm", wm)
     put("fx", fx.toJ()); put("layers", JSONArray(layers.map { it.toJ() }))
     put("preview", previewUri ?: JSONObject.NULL); put("previewImage", previewIsImage)
+    put("cat", category); put("cover", coverUri ?: JSONObject.NULL); put("bs", beatStep)
 }
 
 fun templateFromJson(o: JSONObject): Template {
@@ -320,14 +345,18 @@ fun templateFromJson(o: JSONObject): Template {
     val ts = o.getJSONArray("texts")
     return Template(
         o.getString("id"), o.getString("name"), o.optString("desc", ""),
-        (0 until ss.length()).map { Slot(ss.getJSONObject(it).getLong("d"), ss.getJSONObject(it).getDouble("s").toFloat()) },
+        (0 until ss.length()).map {
+            val so = ss.getJSONObject(it)
+            Slot(so.getLong("d"), so.getDouble("s").toFloat(), so.optString("t", "none"), so.optLong("tm", 500))
+        },
         adjFromJ(o.getJSONObject("adj")),
         (0 until ts.length()).map { textFromJ(ts.getJSONObject(it)) },
         if (o.isNull("m")) null else o.getString("m"),
         o.getDouble("mv").toFloat(), o.optString("wm", ""), false, o.optString("e", "🧩"),
         o.optJSONObject("fx")?.let { fxFromJ(it) } ?: Fx(),
         o.optJSONArray("layers")?.let { arr -> (0 until arr.length()).map { layerFromJ(arr.getJSONObject(it)) } } ?: emptyList(),
-        if (o.isNull("preview")) null else o.optString("preview"), o.optBoolean("previewImage", false)
+        if (o.isNull("preview")) null else o.optString("preview"), o.optBoolean("previewImage", false),
+        o.optString("cat", "tiktok"), if (!o.has("cover") || o.isNull("cover")) null else o.optString("cover"), o.optInt("bs", 0)
     )
 }
 
@@ -335,6 +364,7 @@ fun tplDir(ctx: Context) = File(ctx.filesDir, "templates").apply { mkdirs() }
 
 fun saveTemplate(ctx: Context, t: Template) {
     File(tplDir(ctx), "${t.id}.json").writeText(t.toJson().toString())
+    syncTemplate(ctx, t)
 }
 
 fun loadTemplates(ctx: Context): List<Template> =
@@ -342,20 +372,25 @@ fun loadTemplates(ctx: Context): List<Template> =
         try { templateFromJson(JSONObject(it.readText())) } catch (e: Exception) { null }
     }
 
-fun buildTemplate(p: Project, name: String): Template = Template(
-    UUID.randomUUID().toString(), name, "${p.clips.size} مقطع • ${fmt(totalMs(p))}",
-    p.clips.map { Slot(((it.end - it.start) / it.speed).toLong(), it.speed) },
+fun buildTemplate(
+    p: Project, name: String, beatStep: Int = 0, desc: String = "", category: String = "tiktok",
+    cover: String? = null, preview: String? = null
+): Template = Template(
+    UUID.randomUUID().toString(), name,
+    if (desc.isBlank()) "${p.clips.size} مقطع • ${fmt(totalMs(p))}" else desc,
+    p.clips.mapIndexed { i, it -> Slot(((it.end - it.start) / it.speed).toLong(), it.speed, if (i > 0) it.trans else "none", it.transMs) },
     p.adj, p.texts, p.music, p.musicVol, p.wm, false, "🧩",
-    p.fx, p.layers.filter { it.type != "img" }, p.clips.firstOrNull()?.uri, p.clips.firstOrNull()?.img ?: false
+    p.fx, p.layers.filter { it.type != "img" }, preview, false, category, cover, beatStep
 )
 
 fun applyTemplate(t: Template, media: List<Clip>, defaultWm: String): Project {
     val clips = media.mapIndexed { i, c ->
         val s = t.slots.getOrElse(i) { t.slots.last() }
-        if (c.img) c.copy(dur = s.d, start = 0, end = s.d, speed = 1f)
+        val tr = if (i > 0) s.trans else "none"
+        if (c.img) c.copy(dur = s.d, start = 0, end = s.d, speed = 1f, trans = tr, transMs = s.transMs)
         else {
             val src = (s.d * s.sp).toLong().coerceIn(300L, c.dur)
-            c.copy(start = 0, end = src, speed = s.sp)
+            c.copy(start = 0, end = src, speed = s.sp, trans = tr, transMs = s.transMs)
         }
     }
     return Project(
@@ -449,50 +484,15 @@ val studioTemplates = listOf(
     )
 )
 
-// قوالب إضافية متنوعة مبنية على إعدادات المحرر الفعلية، وليست مجرد أسماء أو بطاقات شكلية.
-private val extraTemplateSpecs = listOf(
-    Triple("ليل المدينة", "cool", "🌃"), Triple("سينما باردة", "cinema", "🎬"),
-    Triple("غروب ذهبي", "warm", "🌅"), Triple("نوستالجيا", "warm", "📼"),
-    Triple("أبيض وأسود ناعم", "bw", "⚫"), Triple("ألوان قوية", "vivid", "🌈"),
-    Triple("ذكريات قديمة", "warm", "📷"), Triple("لقطة درامية", "bw", "🎭"),
-    Triple("نيون بنفسجي", "cinema", "💜"), Triple("نيون وردي", "vivid", "💗"),
-    Triple("فيلم كلاسيكي", "warm", "🎞️"), Triple("حلم هادئ", "warm", "☁️"),
-    Triple("ستايل سريع", "vivid", "⚡"), Triple("بورتريه سينمائي", "cinema", "🧍"),
-    Triple("حكاية مصورة", "warm", "📖"), Triple("ليل ومطر", "bw", "🌧️"),
-    Triple("فلاش أبيض", "vivid", "✨"), Triple("لون باهت", "cool", "🕰️"),
-    Triple("تدرج أزرق", "cinema", "🩵"), Triple("تدرج أحمر", "vivid", "❤️"),
-    Triple("لحظة صامتة", "bw", "🤍"), Triple("رحلة", "warm", "🧳"),
-    Triple("إيقاع سريع 1", "vivid", "🥁"), Triple("إيقاع سريع 2", "cinema", "🎧"),
-    Triple("لقطات متتابعة", "vivid", "🎥"), Triple("إطار سينمائي", "cinema", "🖼️"),
-    Triple("زوم درامي", "bw", "🔎"), Triple("حركة نابضة", "vivid", "💫"),
-    Triple("قصة حب", "warm", "💌"), Triple("قوة وثقة", "cinema", "🦾"),
-    Triple("ستايل داكن", "bw", "🌑"), Triple("صيف", "warm", "☀️"),
-    Triple("ذكريات VHS", "warm", "📺"), Triple("سماء بنفسجية", "cinema", "🌌"),
-    Triple("لحظة ذهبية", "warm", "🏆"), Triple("تأثير ضبابي", "bw", "🌫️"),
-    Triple("مونتاج شبابي", "vivid", "🔥"), Triple("ستايل هادئ", "warm", "🕊️")
+// تصنيف القوالب الأساسية القديمة
+private val builtinCat = mapOf(
+    "b1" to "cinema", "b2" to "memories", "b3" to "tiktok", "b4" to "cinema", "b5" to "fast",
+    "s1" to "tiktok", "s2" to "tiktok", "s3" to "tiktok", "s4" to "cinema", "s5" to "transitions", "s6" to "photos", "s7" to "fast"
 )
 
-private fun makeExtraTemplates(): List<Template> = extraTemplateSpecs.mapIndexed { index, spec ->
-    val (name, filter, emoji) = spec
-    val count = when (index % 4) { 0 -> 1; 1 -> 3; 2 -> 4; else -> 5 }
-    val duration = when (index % 3) { 0 -> 2200L; 1 -> 3000L; else -> 1800L }
-    val color = when (index % 4) { 0 -> 0xFFFFD166.toInt(); 1 -> 0xFF7DD3FC.toInt(); 2 -> 0xFFF9A8D4.toInt(); else -> WHITE }
-    val zoom = when (index % 3) { 0 -> "in"; 1 -> "pulse"; else -> "none" }
-    Template(
-        "x${index + 1}", name,
-        "${count} لقطات • فلتر ${filter} • كتابة متحركة وتأثيرات قابلة للتعديل",
-        List(count) { Slot(duration, if (index % 5 == 0) 0.85f else 1f) },
-        Adj(filter = filter, contrast = if (index % 2 == 0) 0.12f else 0f, warm = if (filter == "warm") 0.12f else 0f),
-        listOf(TextItem("اكتب عنوانك", color, 0.065f, 0.5f, if (index % 2 == 0) 0.82f else 0.18f, true,
-            if (index % 3 == 0) "sans-serif-black" else "sans-serif", listOf("fade", "pop", "slide")[index % 3], 200, 0)),
-        null, 0.7f, "", true, emoji,
-        Fx(vignette = if (index % 4 == 0) 0.25f else 0f, grain = if (filter == "warm") 0.06f else 0f,
-            bars = if (index % 6 == 0) 0.06f else 0f, border = if (index % 7 == 0) 0.018f else 0f,
-            zoom = zoom, zoomAmt = 0.16f)
-    )
+val builtinTemplates: List<Template> by lazy {
+    (studioTemplates + baseTemplates).map { it.copy(category = builtinCat[it.id] ?: "tiktok") } + catalogTemplates
 }
-
-val builtinTemplates = studioTemplates + baseTemplates + makeExtraTemplates()
 
 // ===================== التخزين والمزامنة =====================
 fun prefs(ctx: Context) = ctx.getSharedPreferences("wz", Context.MODE_PRIVATE)
@@ -542,7 +542,8 @@ fun persist(ctx: Context, u: Uri) {
 
 suspend fun readClip(ctx: Context, uri: Uri): Clip? = withContext(Dispatchers.IO) {
     try {
-        val type = ctx.contentResolver.getType(uri) ?: ""
+        val type = ctx.contentResolver.getType(uri)
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(uri.toString().substringAfterLast('.', "").lowercase()) ?: ""
         if (type.startsWith("image/")) {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
@@ -567,3 +568,61 @@ suspend fun readClip(ctx: Context, uri: Uri): Clip? = withContext(Dispatchers.IO
     } catch (e: Exception) { null }
 }
 
+// ---------- استيراد الوسائط لمخزن التطبيق (عشان الوصول يفضل شغال بعد إغلاق التطبيق) ----------
+fun mediaDir(ctx: Context) = File(ctx.filesDir, "media").apply { mkdirs() }
+
+suspend fun copyToMedia(ctx: Context, uri: Uri): File? = withContext(Dispatchers.IO) {
+    try {
+        val mime = ctx.contentResolver.getType(uri) ?: ""
+        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: if (mime.startsWith("image/")) "jpg" else "mp4"
+        val dest = File(mediaDir(ctx), "${UUID.randomUUID()}.$ext")
+        val ins = ctx.contentResolver.openInputStream(uri) ?: return@withContext null
+        ins.use { i -> dest.outputStream().use { o -> i.copyTo(o) } }
+        dest
+    } catch (e: Exception) { null }
+}
+
+suspend fun importClip(ctx: Context, uri: Uri): Clip? {
+    val f = copyToMedia(ctx, uri) ?: return null
+    return readClip(ctx, Uri.fromFile(f)) ?: run { f.delete(); null }
+}
+
+fun syncTemplate(ctx: Context, t: Template) {
+    if (Cfg.URL.isBlank() || Cfg.KEY.isBlank() || !prefs(ctx).getBoolean("sync", true)) return
+    val did = deviceId(ctx)
+    Thread {
+        try {
+            val con = URL("${Cfg.URL}/rest/v1/wazzan_templates?on_conflict=id").openConnection() as HttpURLConnection
+            con.requestMethod = "POST"
+            con.setRequestProperty("apikey", Cfg.KEY)
+            con.setRequestProperty("Authorization", "Bearer ${Cfg.KEY}")
+            con.setRequestProperty("Content-Type", "application/json")
+            con.setRequestProperty("Prefer", "resolution=merge-duplicates")
+            con.doOutput = true
+            val body = JSONObject().put("id", t.id).put("device_id", did).put("name", t.name)
+                .put("category", t.category).put("data", t.toJson())
+            con.outputStream.use { it.write(body.toString().toByteArray()) }
+            con.responseCode
+            con.disconnect()
+        } catch (_: Exception) {
+        }
+    }.start()
+}
+
+// غلاف تلقائي من أول لقطة
+fun makeCoverFromClip(ctx: Context, c: Clip): String? = try {
+    val bmp: Bitmap? = if (c.img) loadLayerImage(ctx, c.uri, 800) else {
+        val r = MediaMetadataRetriever()
+        r.setDataSource(ctx, Uri.parse(c.uri))
+        val b = r.getFrameAtTime(c.start * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        r.release()
+        b
+    }
+    if (bmp == null) null else {
+        val k = minOf(1f, 540f / minOf(bmp.width, bmp.height))
+        val sc = Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt().coerceAtLeast(1), (bmp.height * k).toInt().coerceAtLeast(1), true)
+        val f = File(File(ctx.filesDir, "covers").apply { mkdirs() }, "${UUID.randomUUID()}.jpg")
+        f.outputStream().use { sc.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+        Uri.fromFile(f).toString()
+    }
+} catch (e: Exception) { null }
