@@ -166,6 +166,27 @@ import kotlin.math.ln
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.DataOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteOrder
+import kotlin.math.sqrt
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.State
 
 val VERT = """
 attribute vec4 aFramePosition;
@@ -475,6 +496,8 @@ fun composeFx(ctx: Context, p: Project, w: Int, h: Int, preview: Boolean): List<
     if (f.seg != "none" && (!preview || f.segPreview)) l.add(SegEffect(f, preview))
     if (f.zoom != "none") l.add(zoomEffect(f, total, preview))
     if (f.split > 0 || f.blur > 0f || f.vignette > 0f || f.grain > 0f || f.bars > 0f || f.border > 0f) l.add(FxEffect(f, preview))
+    val tr = transitionData(p)
+    if (tr.first.isNotEmpty()) l.add(TransEffect(tr.first, tr.second, tr.third, preview))
     overlayEffect(ctx, p, w, h, total, preview)?.let { l.add(it) }
     return l
 }
