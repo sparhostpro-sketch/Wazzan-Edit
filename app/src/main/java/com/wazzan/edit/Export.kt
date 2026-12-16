@@ -161,8 +161,32 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.DataOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteOrder
+import kotlin.math.sqrt
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.State
 
-fun runExport(ctx: Context, p: Project, res: Int, q: Int, enh: Map<String, FloatArray>, onDone: (Uri?, String?) -> Unit): Transformer {
+fun runExport(
+    ctx: Context, p: Project, res: Int, q: Int, enh: Map<String, FloatArray>, toGallery: Boolean = true,
+    onDone: (Uri?, String?) -> Unit
+): Transformer {
     val (w, h) = outSize(p, res)
     val total = totalMs(p)
     val hasImg = p.clips.any { it.img }
@@ -199,7 +223,7 @@ fun runExport(ctx: Context, p: Project, res: Int, q: Int, enh: Map<String, Float
     if (cfx.isNotEmpty()) cb.setEffects(Effects(emptyList<AudioProcessor>(), cfx))
     val comp = cb.build()
 
-    val base = when (res) { 720 -> 5_000_000; 1080 -> 10_000_000; else -> 35_000_000 }
+    val base = when (res) { 480 -> 2_500_000; 720 -> 5_000_000; 1080 -> 10_000_000; else -> 35_000_000 }
     val br = (base * when (q) { 0 -> 0.5; 1 -> 0.75; else -> 1.0 }).toInt()
     val out = File(ctx.cacheDir, "out_${System.currentTimeMillis()}.mp4")
     val main = Handler(Looper.getMainLooper())
@@ -215,7 +239,12 @@ fun runExport(ctx: Context, p: Project, res: Int, q: Int, enh: Map<String, Float
         .addListener(object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                 Thread {
-                    val u = saveToGallery(ctx, out)
+                    val u = if (toGallery) saveToGallery(ctx, out) else try {
+                        val dest = File(File(ctx.filesDir, "previews").apply { mkdirs() }, out.name)
+                        out.copyTo(dest, true)
+                        out.delete()
+                        Uri.fromFile(dest)
+                    } catch (e: Exception) { null }
                     main.post { if (u != null) onDone(u, null) else onDone(null, "فشل حفظ الفيديو في المعرض") }
                 }.start()
             }
